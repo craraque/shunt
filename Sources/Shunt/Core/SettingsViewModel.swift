@@ -305,7 +305,8 @@ final class SettingsViewModel: ObservableObject {
                         bindInterface: String?,
                         username: String = "",
                         password: String = "",
-                        useRemoteDNS: Bool? = nil) {
+                        useRemoteDNS: Bool? = nil,
+                        forceIPv4: Bool? = nil) {
         settings.upstream.host = host
         settings.upstream.port = port
         settings.upstream.bindInterface = (bindInterface?.isEmpty ?? true) ? nil : bindInterface
@@ -313,6 +314,9 @@ final class SettingsViewModel: ObservableObject {
         settings.upstream.password = password
         if let useRemoteDNS {
             settings.upstream.useRemoteDNS = useRemoteDNS
+        }
+        if let forceIPv4 {
+            settings.upstream.forceIPv4 = forceIPv4
         }
         save()
     }

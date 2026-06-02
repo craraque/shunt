@@ -12,6 +12,7 @@ struct UpstreamTab: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var useRemoteDNS: Bool = true
+    @State private var forceIPv4: Bool = true
     @State private var applyStatus: ApplyStatus = .idle
     @State private var applyResetTask: Task<Void, Never>?
     @Environment(\.shuntTheme) private var theme
@@ -107,6 +108,7 @@ struct UpstreamTab: View {
             password = model.settings.upstream.password
             authEnabled = !username.isEmpty || !password.isEmpty
             useRemoteDNS = model.settings.upstream.useRemoteDNS
+            forceIPv4 = model.settings.upstream.forceIPv4
             refreshInterfaces()
             model.refreshSystemExtensionHealth()
         }
@@ -156,6 +158,12 @@ struct UpstreamTab: View {
                             Toggle("Resolve upstream", isOn: $useRemoteDNS)
                                 .toggleStyle(.switch)
                                 .tint(theme.accentDark)
+                        }
+                        compactField(label: "IPv4 only", width: 160) {
+                            Toggle("Force IPv4", isOn: $forceIPv4)
+                                .toggleStyle(.switch)
+                                .tint(theme.accentDark)
+                                .help("Refuse IPv6 destinations for routed apps so they fall back to IPv4. Required when the upstream is IPv4-only (e.g. Zscaler over a Parallels bridge). Turn off only if the upstream carries IPv6.")
                         }
                     }
                     .padding(.vertical, 8)
@@ -459,7 +467,8 @@ struct UpstreamTab: View {
             bindInterface: bindInterface.isEmpty ? nil : bindInterface,
             username: user,
             password: pass,
-            useRemoteDNS: useRemoteDNS
+            useRemoteDNS: useRemoteDNS,
+            forceIPv4: forceIPv4
         )
         applyResetTask?.cancel()
         applyStatus = .applying
