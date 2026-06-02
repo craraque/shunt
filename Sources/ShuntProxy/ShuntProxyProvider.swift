@@ -63,6 +63,16 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
         unregisterApplyRulesObserver()
         closeActiveBridges()
         completionHandler()
+
+        // macOS cannot re-create the flow-divert "flow director" for a
+        // second startProxy within the same extension process: the next
+        // start fails with `NEFlowDirectorCreateInternal called with null`
+        // → "flow director is nil" → NEAppProxyFlowErrorDomain error 8, and
+        // the plugin self-disconnects ("Plugin initiated"). The sanctioned
+        // fix is to terminate the process here so NE spawns a fresh one on
+        // the next start (enable/reload/live-apply restart). Without this,
+        // the tunnel only works in the window after a cold SE spawn.
+        exit(EXIT_SUCCESS)
     }
 
     private func closeActiveBridges() {
