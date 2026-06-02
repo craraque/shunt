@@ -250,6 +250,23 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
             targetHost = endpointHost
         }
 
+        // IPv4-only-upstream guard. When the destination we'd hand to SOCKS is
+        // an IPv6 literal, the upstream (Parallels Shared + Zscaler: IPv4-only)
+        // can't route it and rejects with rep=5. If we opened the flow first,
+        // the app's Happy Eyeballs (RFC 8305) would treat IPv6 as connected and
+        // never retry IPv4. Refuse up-front — claim the flow but close both
+        // halves with ECONNREFUSED WITHOUT calling flow.open() — so the IPv6
+        // attempt fails fast and the app falls back to IPv4, which we then
+        // claim and route normally. Hostname destinations are unaffected: the
+        // upstream resolves them to IPv4 itself.
+        if currentUpstream.forceIPv4 && HostMatcher.isIPv6Literal(targetHost) {
+            logger.info("REJECT-IPV6 \(source, privacy: .public) → \(targetHost, privacy: .public):\(port, privacy: .public) — forcing IPv4 fallback (upstream is IPv4-only)")
+            let refused = NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED))
+            tcp.closeReadWithError(refused)
+            tcp.closeWriteWithError(refused)
+            return true
+        }
+
         logger.info("CLAIM \(source, privacy: .public) → \(targetHost, privacy: .public):\(port, privacy: .public) (endpoint=\(endpointHost, privacy: .public))")
         let bridge = SOCKS5Bridge(
             flow: tcp,

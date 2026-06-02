@@ -44,18 +44,34 @@ public struct UpstreamProxy: Codable, Hashable {
     /// existed (no surprise migration).
     public var useRemoteDNS: Bool
 
+    /// When true, refuse a routed flow whose SOCKS5 destination would be an
+    /// IPv6 literal, signalling failure up-front so the app's Happy Eyeballs
+    /// (RFC 8305) falls back to IPv4 — which the upstream then routes normally.
+    ///
+    /// Rationale: the Shunt corp upstream path is IPv4-only by architecture
+    /// (Parallels Shared networking NATs IPv4 only and hands out non-routable
+    /// ULA IPv6; Zscaler Client Connector tunnels IPv4 only). An IPv6-literal
+    /// CONNECT therefore gets rejected by the upstream (SOCKS rep=5). Without
+    /// this guard the provider opens the flow before the rejection arrives, so
+    /// the app commits to IPv6 and never retries IPv4 (observed: IPv6-heavy
+    /// apps like Teams v2 loop on dead IPv6). Default `true`; flip OFF only
+    /// when the upstream genuinely carries IPv6.
+    public var forceIPv4: Bool
+
     public init(host: String = "127.0.0.1",
                 port: UInt16 = 1080,
                 bindInterface: String? = nil,
                 username: String = "",
                 password: String = "",
-                useRemoteDNS: Bool = true) {
+                useRemoteDNS: Bool = true,
+                forceIPv4: Bool = true) {
         self.host = host
         self.port = port
         self.bindInterface = bindInterface
         self.username = username
         self.password = password
         self.useRemoteDNS = useRemoteDNS
+        self.forceIPv4 = forceIPv4
     }
 
     /// True iff both username + password are non-empty after trimming.
@@ -68,7 +84,7 @@ public struct UpstreamProxy: Codable, Hashable {
     // new fields doesn't reset existing settings files. Older payloads
     // decode fine with the new fields defaulting to safe values.
     private enum CodingKeys: String, CodingKey {
-        case host, port, bindInterface, username, password, useRemoteDNS
+        case host, port, bindInterface, username, password, useRemoteDNS, forceIPv4
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +101,9 @@ public struct UpstreamProxy: Codable, Hashable {
         // preserves that exact behaviour. Toggle OFF forces IP-literal
         // CONNECT (ATYP=0x01/0x04) using the OS's resolved endpoint.
         self.useRemoteDNS = (try? c.decodeIfPresent(Bool.self, forKey: .useRemoteDNS)) ?? true
+        // Legacy decode → `true`: the upstream path has always been IPv4-only,
+        // so pinning routed apps to IPv4 is the behaviour users already needed.
+        self.forceIPv4 = (try? c.decodeIfPresent(Bool.self, forKey: .forceIPv4)) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -97,6 +116,7 @@ public struct UpstreamProxy: Codable, Hashable {
         if !username.isEmpty { try c.encode(username, forKey: .username) }
         if !password.isEmpty { try c.encode(password, forKey: .password) }
         try c.encode(useRemoteDNS, forKey: .useRemoteDNS)
+        try c.encode(forceIPv4, forKey: .forceIPv4)
     }
 }
 

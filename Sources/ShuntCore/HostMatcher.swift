@@ -91,4 +91,15 @@ public extension HostMatcher {
     static func isIPLiteral(_ s: String) -> Bool {
         v4Bytes(s) != nil || v6Bytes(s) != nil
     }
+
+    /// Returns `true` only if the string parses as an IPv6 literal. Used by the
+    /// provider's IPv4-only-upstream guard to reject IPv6-literal destinations
+    /// so apps fall back to IPv4. A bracketed form ("[::1]") is unwrapped first
+    /// since some endpoints carry brackets.
+    static func isIPv6Literal(_ s: String) -> Bool {
+        let unbracketed = (s.hasPrefix("[") && s.hasSuffix("]"))
+            ? String(s.dropFirst().dropLast())
+            : s
+        return v6Bytes(unbracketed) != nil
+    }
 }
