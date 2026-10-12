@@ -465,3 +465,21 @@ Optional, only if 6b's "5 s threshold" feels lazy:
 - 6d: ~30 LOC, optional, ~30 min.
 
 Total: 2.5–3 h, no sysext cycle (UI only — main app rebuild only).
+
+## Phase 7 — Upstream health monitor (v0.4.11, app-only) — 2026-10-12
+
+Spec: `docs/superpowers/specs/2026-10-12-upstream-health-monitor-design.md`.
+Trigger: 2026-10-11 VM process killed → 12 h of silent errno=64 with no alert.
+
+- [ ] 7.1 ShuntCore: `HealthMonitorSettings` + `ShuntSettings.healthMonitor` (tolerant decode) + tests
+- [ ] 7.2 ShuntCore: `UpstreamHealthTracker` state machine + tests (TDD)
+- [ ] 7.3 ShuntCore: `LauncherProbes.socks5Reachable` (accepts 05 00 / 05 02) + loopback fake-server tests
+- [ ] 7.4 App: `ProxyManager.restartUpstream()` (launcher stopAll → startAll, tunnel untouched)
+- [ ] 7.5 App: `HealthNotifier` (UNUserNotificationCenter, category UPSTREAM_DOWN, actions Restart/Ignore, recovered notice)
+- [ ] 7.6 App: `UpstreamHealthMonitor` (@MainActor loop, start/stop on NE status 3, skip while ProxyActivity.busy, Ignore silencing)
+- [ ] 7.7 App: `MenubarIcons.degraded()` (systemRed LEDs) + AppDelegate wiring (icon, popover model, notification delegate)
+- [ ] 7.8 Popover: "Upstream down" pill + down row with Restart upstream / Ignore (Open settings if no launcher)
+- [ ] 7.9 Advanced tab: enable toggle + interval + threshold steppers
+- [ ] 7.10 `swift build` + `swift test` green; local dev-build smoke of probe against the real upstream (no install)
+- [ ] 7.11 Bump 0.4.11, commit, push `private`, `Scripts/release.sh` (signed + notarized DMG, GitHub release). Do NOT install locally — user tests "Check for updates".
+- [ ] 7.12 After user updates: E2E `prlctl suspend macOS` → alert → Restart upstream → recovered (warn first)

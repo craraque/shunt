@@ -212,3 +212,6 @@ This pattern is resilient to array reorder, removal, and addition during simulta
 **Correction.** Tell the user to watch for the keychain dialog and click **Always Allow** (not just Allow — that only permits this one invocation and the next codesign call hangs again).
 
 **Rule for Claude.** After any first codesign with a new identity, warn the user about the hidden keychain dialog in the same message as kicking off the build. Don't wait for them to discover it by seeing a hanging build.
+
+## 2026-10-05 — `log` is a zsh builtin; use `/usr/bin/log`
+In the Bash tool (zsh), `log show ...` resolves to the zsh builtin `log` (prints "too many arguments" to stderr) and returns nothing. With `2>/dev/null` this silently looks like "no log entries", which produced a false "no errors" verdict. Rule: ALWAYS call `/usr/bin/log show ...` and never discard its stderr when the result is empty.
