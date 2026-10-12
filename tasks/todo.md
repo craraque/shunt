@@ -481,5 +481,5 @@ Trigger: 2026-10-11 VM process killed → 12 h of silent errno=64 with no alert.
 - [x] 7.8 Popover: "Upstream down" pill + down row with Restart upstream / Ignore (Open settings if no launcher)
 - [x] 7.9 Advanced tab: enable toggle + interval + threshold steppers
 - [x] 7.10 `swift build` + `swift test` green; local dev-build smoke of probe against the real upstream (no install)
-- [ ] 7.11 Bump 0.4.11, commit, push `private`, `Scripts/release.sh` (signed + notarized DMG, GitHub release). Do NOT install locally — user tests "Check for updates".
+- [x] 7.11 Bump 0.4.11, commit, push `private`, `Scripts/release.sh` (signed + notarized DMG, GitHub release). Do NOT install locally — user tests "Check for updates".
 - [ ] 7.12 After user updates: E2E `prlctl suspend macOS` → alert → Restart upstream → recovered (warn first)
