@@ -83,6 +83,26 @@ enum MenubarIcons {
         return image
     }
 
+    /// Tunnel up but the upstream stopped answering (health monitor). Same
+    /// silhouette as routing with junction LEDs in system red — DESIGN.md
+    /// reserves system colors for error states. Static, no pulse.
+    static func degraded() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let isDark = NSApp?.effectiveAppearance.bestMatch(
+                from: [.darkAqua, .aqua]
+            ) == .darkAqua
+            let stroke = isDark
+                ? NSColor.white.withAlphaComponent(0.88)
+                : NSColor.black.withAlphaComponent(0.85)
+            drawSwitch(strokeColor: stroke, junctionColor: .systemRed)
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Shunt — upstream not responding"
+        return image
+    }
+
     // MARK: - Drawing
 
     /// Draws the switch silhouette: top rail, bottom rail, quadratic switch

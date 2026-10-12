@@ -17,5 +17,12 @@ final class AppServices {
     @MainActor
     let flowMonitor = FlowMonitor()
 
+    /// Runtime upstream watchdog — the menubar and the Advanced tab share it.
+    @MainActor
+    lazy var healthMonitor = UpstreamHealthMonitor(
+        settingsStore: settingsStore,
+        proxyManager: proxyManager
+    )
+
     private init() {}
 }

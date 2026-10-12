@@ -333,6 +333,34 @@ public struct Rule: Codable, Identifiable, Hashable {
 
 // MARK: - ShuntSettings with v1 → v2 migration
 
+/// Runtime watchdog for the SOCKS upstream while the tunnel is connected.
+/// App-only: the system extension ignores this key.
+public struct HealthMonitorSettings: Codable, Hashable {
+    public var enabled: Bool
+    /// Seconds between probes while the tunnel is up.
+    public var intervalSeconds: Int
+    /// Consecutive failed probes before the upstream is declared down.
+    public var failureThreshold: Int
+
+    public init(enabled: Bool = true, intervalSeconds: Int = 15, failureThreshold: Int = 3) {
+        self.enabled = enabled
+        self.intervalSeconds = intervalSeconds
+        self.failureThreshold = failureThreshold
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, intervalSeconds, failureThreshold
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = HealthMonitorSettings()
+        self.enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? defaults.enabled
+        self.intervalSeconds = (try? c.decode(Int.self, forKey: .intervalSeconds)) ?? defaults.intervalSeconds
+        self.failureThreshold = (try? c.decode(Int.self, forKey: .failureThreshold)) ?? defaults.failureThreshold
+    }
+}
+
 public struct ShuntSettings: Codable, Hashable {
     /// 1 = legacy (managedApps only). 2 = rules-aware.
     public var schemaVersion: Int
@@ -353,18 +381,22 @@ public struct ShuntSettings: Codable, Hashable {
     /// Empty (the default) is a no-op — existing settings files without this
     /// field decode fine and behave as they did pre-Phase-3f.
     public var launcher: UpstreamLauncher
+    /// Upstream watchdog. Missing in older files → defaults (enabled).
+    public var healthMonitor: HealthMonitorSettings
 
     public init(managedApps: [ManagedApp] = [],
                 upstream: UpstreamProxy = UpstreamProxy(),
                 rules: [Rule]? = nil,
                 themeID: String = "filament",
-                launcher: UpstreamLauncher = .empty) {
+                launcher: UpstreamLauncher = .empty,
+                healthMonitor: HealthMonitorSettings = HealthMonitorSettings()) {
         self.schemaVersion = 2
         self.managedApps = managedApps
         self.upstream = upstream
         self.rules = rules ?? Self.derive(apps: managedApps)
         self.themeID = themeID
         self.launcher = launcher
+        self.healthMonitor = healthMonitor
     }
 
     public static let empty = ShuntSettings()
@@ -378,7 +410,7 @@ public struct ShuntSettings: Codable, Hashable {
     // MARK: Codable (with v1 → v2 migration)
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, managedApps, upstream, rules, themeID, launcher
+        case schemaVersion, managedApps, upstream, rules, themeID, launcher, healthMonitor
     }
 
     public init(from decoder: Decoder) throws {
@@ -387,6 +419,7 @@ public struct ShuntSettings: Codable, Hashable {
         self.upstream = (try? c.decode(UpstreamProxy.self, forKey: .upstream)) ?? UpstreamProxy()
         self.themeID = (try? c.decode(String.self, forKey: .themeID)) ?? "filament"
         self.launcher = (try? c.decode(UpstreamLauncher.self, forKey: .launcher)) ?? .empty
+        self.healthMonitor = (try? c.decode(HealthMonitorSettings.self, forKey: .healthMonitor)) ?? HealthMonitorSettings()
         let decodedSchemaVersion = (try? c.decode(Int.self, forKey: .schemaVersion)) ?? 1
         if c.contains(.rules) {
             self.rules = (try? c.decode([Rule].self, forKey: .rules)) ?? []
@@ -406,6 +439,7 @@ public struct ShuntSettings: Codable, Hashable {
         try c.encode(rules, forKey: .rules)
         try c.encode(themeID, forKey: .themeID)
         try c.encode(launcher, forKey: .launcher)
+        try c.encode(healthMonitor, forKey: .healthMonitor)
     }
 
     /// Deterministic v1 → v2 mapping: one rule per managed app, preserving the

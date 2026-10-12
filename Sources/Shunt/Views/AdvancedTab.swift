@@ -11,6 +11,17 @@ struct AdvancedTab: View {
 
     private let store = AppServices.shared.settingsStore
 
+    private func healthBinding<T>(_ keyPath: WritableKeyPath<HealthMonitorSettings, T>) -> Binding<T> {
+        Binding(
+            get: { model.settings.healthMonitor[keyPath: keyPath] },
+            set: { newValue in
+                model.settings.healthMonitor[keyPath: keyPath] = newValue
+                model.save()
+                AppServices.shared.healthMonitor.settingsChanged()
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -22,6 +33,33 @@ struct AdvancedTab: View {
                     Text("Export, import, and inspect the live settings store.")
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.62))
+                }
+
+                LiquidSectionLabel(text: "Upstream health monitor", theme: theme)
+                LiquidCard(theme: theme) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("Alert when the upstream stops responding", isOn: healthBinding(\.enabled))
+                            .toggleStyle(.switch)
+                            .tint(theme.accentDark)
+                        HStack(spacing: 18) {
+                            Stepper(value: healthBinding(\.intervalSeconds), in: 5...120, step: 5) {
+                                Text("Check every \(model.settings.healthMonitor.intervalSeconds) s")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .monospacedDigit()
+                            }
+                            Stepper(value: healthBinding(\.failureThreshold), in: 1...10) {
+                                Text("Alert after \(model.settings.healthMonitor.failureThreshold) failures")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .disabled(!model.settings.healthMonitor.enabled)
+                        Text("While routing, Shunt sends a SOCKS5 greeting to the upstream on this interval. After the configured number of consecutive failures it shows a notification with a Restart upstream action, which re-runs the launcher stages without touching the tunnel.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 LiquidSectionLabel(text: "Backup", theme: theme)

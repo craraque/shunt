@@ -341,6 +341,51 @@ final class ProxyManager {
         await stopLauncherIfAny()
     }
 
+    /// Health-monitor recovery: bounce the upstream launcher (stop → start)
+    /// while leaving the NE tunnel up, so the system extension is never
+    /// cycled. Failures surface through `launcherFailedNotification`.
+    func restartUpstream() async {
+        let settings = settingsStore.load()
+        guard !settings.launcher.stages.isEmpty else {
+            Log.info("restartUpstream: no launcher stages configured — nothing to restart")
+            return
+        }
+        await MainActor.run {
+            ProxyActivity.shared.begin()
+            ProxyActivity.shared.seed(from: settings.launcher)
+        }
+        defer {
+            Task { @MainActor in ProxyActivity.shared.end() }
+        }
+        Log.info("restartUpstream: stopping launcher")
+        await stopLauncherIfAny()
+        do {
+            Log.info("restartUpstream: starting launcher")
+            try await AppServices.shared.launcherEngine.startAll(
+                launcher: settings.launcher,
+                upstream: settings.upstream,
+                onEvent: { event in
+                    Log.info("launcher restart: stage=\(event.stageIndex + 1) \"\(event.entryName)\" → \(event.state) owned=\(event.ownedByUs)\(event.detail.map { " [\($0)]" } ?? "")")
+                    Task { @MainActor in
+                        ProxyActivity.shared.record(event)
+                    }
+                }
+            )
+            Log.info("restartUpstream: all stages healthy")
+        } catch is CancellationError {
+            Log.info("restartUpstream: cancelled")
+        } catch {
+            Log.error("restartUpstream failed: \(error.localizedDescription)")
+            await MainActor.run {
+                NotificationCenter.default.post(
+                    name: Self.launcherFailedNotification,
+                    object: nil,
+                    userInfo: ["error": error.localizedDescription]
+                )
+            }
+        }
+    }
+
     /// Tears down anything the upstream launcher started. Safe to call even
     /// when no launcher was configured (no-op).
     private func stopLauncherIfAny() async {

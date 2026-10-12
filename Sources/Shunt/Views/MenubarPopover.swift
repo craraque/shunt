@@ -36,6 +36,13 @@ final class MenubarPopoverModel: ObservableObject {
     /// know the click was queued, not lost.
     @Published var disableQueued: Bool = false
 
+    /// Health monitor mirror — upstream stopped answering while routing.
+    @Published var upstreamDown: Bool = false
+    @Published var upstreamDownSince: Date? = nil
+    @Published var upstreamRestarting: Bool = false
+    /// False when no launcher stages exist → offer "Open settings" instead.
+    @Published var canRestartUpstream: Bool = false
+
     var isRouting: Bool { statusRaw == 3 }
     var isConnecting: Bool { statusRaw == 2 || statusRaw == 4 }
     var extensionInstalled: Bool { statusRaw != 0 }
@@ -82,6 +89,8 @@ struct MenubarPopoverView: View {
     var onShowMonitor: () -> Void
     var onShowRules: () -> Void
     var onAbout: () -> Void
+    var onRestartUpstream: () -> Void
+    var onIgnoreOutage: () -> Void
     var onQuit: () -> Void
 
     /// `true` if the user just pressed Option while clicking on something
@@ -247,7 +256,9 @@ struct MenubarPopoverView: View {
         let theme = model.theme
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
-                if model.isRouting {
+                if model.isRouting && model.upstreamDown {
+                    LiquidPill(text: "Upstream down", kind: .warn, theme: theme)
+                } else if model.isRouting {
                     LiquidPill(text: "Live", dot: true, kind: .active, theme: theme)
                 } else if model.isConnecting {
                     LiquidPill(text: "Connecting", kind: .accent, theme: theme)
@@ -264,6 +275,10 @@ struct MenubarPopoverView: View {
                     .truncationMode(.middle)
 
                 Spacer(minLength: 0)
+            }
+
+            if model.isRouting && (model.upstreamDown || model.upstreamRestarting) {
+                upstreamDownCard
             }
 
             // Quick stats — connections / routed / direct
@@ -283,6 +298,57 @@ struct MenubarPopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    private var upstreamDownCard: some View {
+        let theme = model.theme
+        let since = model.upstreamDownSince.map {
+            $0.formatted(date: .omitted, time: .shortened)
+        } ?? "—"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(nsColor: .systemRed))
+                Text(model.upstreamRestarting
+                     ? "Restarting upstream…"
+                     : "Upstream not responding since \(since)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if model.upstreamRestarting {
+                    ProgressView().controlSize(.small).tint(.white)
+                }
+            }
+            if !model.upstreamRestarting {
+                HStack(spacing: 8) {
+                    if model.canRestartUpstream {
+                        Button("Restart upstream", action: onRestartUpstream)
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.accentDark)
+                    } else {
+                        Button("Open settings", action: onOpenSettings)
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.accentDark)
+                    }
+                    Button("Ignore", action: onIgnoreOutage)
+                        .buttonStyle(.bordered)
+                    Spacer(minLength: 0)
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(nsColor: .systemRed).opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color(nsColor: .systemRed).opacity(0.45), lineWidth: 0.5)
+        )
     }
 
     private func lastClaimCard(bundle: String, target: String) -> some View {

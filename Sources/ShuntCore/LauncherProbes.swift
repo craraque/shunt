@@ -147,6 +147,85 @@ public enum LauncherProbes {
         }
     }
 
+    // MARK: - socks5Reachable
+
+    /// Liveness check for the runtime watchdog. Offers both NO AUTH and
+    /// USER/PASS (`05 02 00 02`) and accepts either selection, so an upstream
+    /// that requires credentials still reads as "alive". Only proves a SOCKS5
+    /// server is answering; does not authenticate or test egress.
+    public static func socks5Reachable(host: String, port: UInt16, timeout: TimeInterval = 3.0) async -> ProbeResult {
+        await socks5Greeting(
+            host: host,
+            port: port,
+            greeting: [0x05, 0x02, 0x00, 0x02],
+            acceptedMethods: [0x00, 0x02],
+            timeout: timeout
+        )
+    }
+
+    private static func socks5Greeting(
+        host: String,
+        port: UInt16,
+        greeting: [UInt8],
+        acceptedMethods: Set<UInt8>,
+        timeout: TimeInterval
+    ) async -> ProbeResult {
+        let endpoint = NWEndpoint.hostPort(
+            host: .init(host),
+            port: NWEndpoint.Port(integerLiteral: port)
+        )
+        let connection = NWConnection(to: endpoint, using: .tcp)
+
+        return await withCheckedContinuation { cont in
+            let handled = AtomicBool()
+            func finish(_ result: ProbeResult) {
+                guard handled.compareAndSet(expected: false, new: true) else { return }
+                connection.cancel()
+                cont.resume(returning: result)
+            }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.send(content: Data(greeting), completion: .contentProcessed { err in
+                        if let err {
+                            finish(ProbeResult(ok: false, detail: "send failed: \(err)"))
+                            return
+                        }
+                        connection.receive(minimumIncompleteLength: 2, maximumLength: 2) { data, _, _, recvErr in
+                            if let recvErr {
+                                finish(ProbeResult(ok: false, detail: "recv failed: \(recvErr)"))
+                                return
+                            }
+                            guard let data, data.count == 2 else {
+                                finish(ProbeResult(ok: false, detail: "short read"))
+                                return
+                            }
+                            if data[0] == 0x05 && acceptedMethods.contains(data[1]) {
+                                finish(ProbeResult(ok: true, detail: "socks5 answering"))
+                            } else {
+                                let hex = data.map { String(format: "%02x", $0) }.joined()
+                                finish(ProbeResult(ok: false, detail: "unexpected reply: \(hex)"))
+                            }
+                        }
+                    })
+                case .failed(let error):
+                    finish(ProbeResult(ok: false, detail: "connect failed: \(error)"))
+                case .cancelled:
+                    finish(ProbeResult(ok: false, detail: "cancelled"))
+                default:
+                    break
+                }
+            }
+            connection.start(queue: probeQueue)
+
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                finish(ProbeResult(ok: false, detail: "timeout after \(timeout)s"))
+            }
+        }
+    }
+
     // MARK: - commandExitZero
 
     /// Runs `command` through the user's login shell and returns OK only when

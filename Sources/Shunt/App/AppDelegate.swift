@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var extensionManager: SystemExtensionManager { AppServices.shared.extensionManager }
     private var proxyManager: ProxyManager { AppServices.shared.proxyManager }
     private var settingsStore: SettingsStore { AppServices.shared.settingsStore }
+    private var healthMonitor: UpstreamHealthMonitor { AppServices.shared.healthMonitor }
 
     private var themeObserver: NSObjectProtocol?
 
@@ -85,6 +86,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Start the shared FlowMonitor so the menubar popover and the Monitor
         // tab can both read live CLAIM events.
         AppServices.shared.flowMonitor.start()
+
+        // Upstream watchdog — alerts when the SOCKS upstream stops answering
+        // while the tunnel is up (e.g. the VM process died).
+        healthMonitor.onChange = { [weak self] in
+            self?.mirrorHealthIntoPopover()
+            self?.renderStatusIcon()
+        }
+        healthMonitor.install(onOpenSettings: { [weak self] in
+            SettingsNavigation.shared.request(.general)
+            self?.showSettings()
+        })
 
         // Re-render the menu-bar icon when the user switches themes OR
         // when macOS switches effective appearance (light ↔ dark). The
@@ -181,6 +193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.hidePanel()
                 SettingsNavigation.shared.request(.about)
                 self?.showSettings()
+            },
+            onRestartUpstream: { [weak self] in
+                self?.healthMonitor.restartUpstream()
+            },
+            onIgnoreOutage: { [weak self] in
+                self?.healthMonitor.ignore()
             },
             onQuit: {
                 NSApp.terminate(nil)
@@ -399,7 +417,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func renderStatusIcon() {
         guard let button = statusItem.button else { return }
         let theme = ActiveTheme.shared.current
-        if proxyIsRouting {
+        if proxyIsRouting && healthMonitor.isDown && !proxyIsWorking {
+            stopPulse()
+            button.image = MenubarIcons.degraded()
+        } else if proxyIsRouting {
             stopPulse()
             button.image = MenubarIcons.routing(theme: theme)
         } else if proxyIsWorking {
@@ -517,8 +538,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
+            healthMonitor.tunnelStatusChanged(connected: raw == 3)
+            mirrorHealthIntoPopover()
+
             renderStatusIcon()
         }
+    }
+
+    private func mirrorHealthIntoPopover() {
+        popoverModel.upstreamDown = healthMonitor.isDown
+        popoverModel.upstreamDownSince = healthMonitor.downSince
+        popoverModel.upstreamRestarting = healthMonitor.isRestarting
+        popoverModel.canRestartUpstream = healthMonitor.canRestart
     }
 
     /// Phase 6b — produces the user-visible "what is Shunt doing right now?"
