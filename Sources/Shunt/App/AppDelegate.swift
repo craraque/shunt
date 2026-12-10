@@ -719,6 +719,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.show()
     }
 
+    /// Opening Shunt again while it is running (Finder, Spotlight, Launchpad,
+    /// `open`) must show the real Settings window. Without this SwiftUI
+    /// answers the reopen by presenting its placeholder Settings scene — an
+    /// empty grey window — and, with the menu-bar icon hidden by a menu-bar
+    /// manager, the user has no other way into the app.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        SettingsNavigation.shared.request(.general)
+        showSettings()
+        return false
+    }
+
     // Re-render the menubar icon when macOS switches light/dark appearance.
     override func observeValue(
         forKeyPath keyPath: String?,
