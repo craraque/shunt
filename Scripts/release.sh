@@ -7,7 +7,8 @@
 #   2. Bundle Shunt.app into a Developer ID-signed, notarized DMG
 #   3. Tag the current commit as vX.Y.Z (from CFBundleShortVersionString)
 #   4. Push the tag to origin
-#   5. Create a GitHub release attaching the DMG
+#   5. Create a GitHub release attaching the DMG, with notes written from
+#      the commits since the previous tag (Scripts/release-notes.sh)
 #
 # Idempotent: if the tag already exists locally, we skip retagging but still
 # upload the DMG (`gh release upload --clobber`). If no GitHub release exists
@@ -104,15 +105,24 @@ DMG_FILENAME="Shunt-$TAG.dmg"
 DMG_RENAMED="$BUILD_DIR/$DMG_FILENAME"
 cp "$DMG_PATH" "$DMG_RENAMED"
 
+# Notes come from the commits since the previous tag (or from
+# docs/release-notes/$TAG.md when present) — see Scripts/release-notes.sh.
+# GitHub's --generate-notes only lists pull requests, which Shunt does not
+# use, so it left the notes empty. The About tab shows these notes verbatim.
+NOTES_FILE="$BUILD_DIR/release-notes-$TAG.md"
+"$PROJECT_DIR/Scripts/release-notes.sh" "$TAG" > "$NOTES_FILE"
+[[ -s "$NOTES_FILE" ]] || { echo "ERROR: empty release notes for $TAG"; exit 1; }
+
 if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-    echo "▸ Release $TAG exists — uploading asset (clobbering)"
+    echo "▸ Release $TAG exists — uploading asset (clobbering) + refreshing notes"
     gh release upload "$TAG" "$DMG_RENAMED" --repo "$GH_REPO" --clobber
+    gh release edit "$TAG" --repo "$GH_REPO" --notes-file "$NOTES_FILE"
 else
     echo "▸ Creating release $TAG"
     gh release create "$TAG" "$DMG_RENAMED" \
         --repo "$GH_REPO" \
         --title "Shunt $TAG" \
-        --generate-notes
+        --notes-file "$NOTES_FILE"
 fi
 
 echo
