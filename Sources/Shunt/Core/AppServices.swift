@@ -24,5 +24,12 @@ final class AppServices {
         proxyManager: proxyManager
     )
 
+    /// Restarts the NE tunnel (and notifies) when it drops unexpectedly.
+    @MainActor
+    lazy var tunnelWatchdog = TunnelWatchdog(
+        proxyManager: proxyManager,
+        notifier: healthMonitor.notifier
+    )
+
     private init() {}
 }

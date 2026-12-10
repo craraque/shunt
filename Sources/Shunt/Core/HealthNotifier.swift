@@ -11,6 +11,8 @@ final class HealthNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let ignoreAction = "IGNORE_OUTAGE"
     private static let downIdentifier = "shunt.upstream.down"
     private static let recoveredIdentifier = "shunt.upstream.recovered"
+    private static let tunnelDownIdentifier = "shunt.tunnel.down"
+    private static let tunnelBackIdentifier = "shunt.tunnel.back"
 
     /// Invoked when the user picks a notification action (or clicks the
     /// banner body, which maps to `onOpen`).
@@ -52,6 +54,37 @@ final class HealthNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = "Routing is working again (down \(Self.describe(downtime)))."
         center.removeDeliveredNotifications(withIdentifiers: [Self.downIdentifier])
         post(identifier: Self.recoveredIdentifier, content: content)
+    }
+
+    // MARK: Tunnel watchdog
+
+    func postTunnelDropped(since: Date) {
+        let content = UNMutableNotificationContent()
+        content.title = "Shunt tunnel stopped"
+        content.body = "Routing went down unexpectedly at \(Self.timeFormatter.string(from: since)). Restarting it now."
+        content.sound = .default
+        center.removeDeliveredNotifications(withIdentifiers: [Self.tunnelBackIdentifier])
+        post(identifier: Self.tunnelDownIdentifier, content: content)
+    }
+
+    func postTunnelRecovered(downtime: TimeInterval) {
+        let content = UNMutableNotificationContent()
+        content.title = "Shunt tunnel restored"
+        content.body = "Routing is working again (down \(Self.describe(downtime)))."
+        center.removeDeliveredNotifications(withIdentifiers: [Self.tunnelDownIdentifier])
+        post(identifier: Self.tunnelBackIdentifier, content: content)
+    }
+
+    func postTunnelRestartedBySystem(at: Date) {
+        let content = UNMutableNotificationContent()
+        content.title = "Shunt tunnel restarted"
+        content.body = "The proxy extension stopped unexpectedly and macOS restarted it at \(Self.timeFormatter.string(from: at)). Routing is working."
+        center.removeDeliveredNotifications(withIdentifiers: [Self.tunnelDownIdentifier])
+        post(identifier: Self.tunnelBackIdentifier, content: content)
+    }
+
+    func clearTunnelDown() {
+        center.removeDeliveredNotifications(withIdentifiers: [Self.tunnelDownIdentifier])
     }
 
     func clearDown() {

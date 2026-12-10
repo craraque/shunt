@@ -483,3 +483,16 @@ Trigger: 2026-10-11 VM process killed → 12 h of silent errno=64 with no alert.
 - [x] 7.10 `swift build` + `swift test` green; local dev-build smoke of probe against the real upstream (no install)
 - [x] 7.11 Bump 0.4.11, commit, push `private`, `Scripts/release.sh` (signed + notarized DMG, GitHub release). Do NOT install locally — user tests "Check for updates".
 - [ ] 7.12 After user updates: E2E `prlctl suspend macOS` → alert → Restart upstream → recovered (warn first)
+
+## Phase 8 — Extension resilience + self-recovery (v0.4.12) — 2026-12-10
+
+Trigger: 2026-12-10 14:36 ShuntProxy died with SIGPIPE after 26 days up; tunnel
+stayed down 27 min ("Plugin failed"), nothing restarted it and nothing alerted.
+
+- [x] 8.1 SIGPIPE: `SignalSafety` (process-wide ignore + `SO_NOSIGPIPE` per socket) in SE and app + regression test
+- [x] 8.2 `POSIXTCPClient` (moved to ShuntCore for tests): non-blocking connect with timeout, event-driven writes with stall timeout, bounded read buffer (backpressure), TCP keepalive, fd closed from the cancel handler, buffered tail delivered before EOF close
+- [x] 8.3 `SOCKS5Bridge`: handshake deadline; reply-drain errors no longer ignored
+- [x] 8.4 SE logging: lifecycle at `notice` (persisted) + periodic heartbeat with bridge counts
+- [x] 8.5 Self-recovery: on-demand rule (macOS relaunches the SE), `TunnelWatchdogTracker` (ShuntCore, TDD) + app watchdog that restarts the tunnel and notifies on unexpected drops / silent restarts; last disconnect error logged
+- [x] 8.6 Bump 0.4.12, `swift build` + `swift test` green
+- [ ] 8.7 Install (cycles the SE — warn first), then verify on-demand relaunch by killing ShuntProxy once

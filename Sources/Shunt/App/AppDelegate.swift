@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingDisableAfterEnable: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A write to a socket/pipe whose peer closed must fail with EPIPE,
+        // not terminate the app.
+        SignalSafety.ignoreSIGPIPE()
+
         let args = CommandLine.arguments
 
         if args.contains("--seed-test-settings") {
@@ -97,6 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SettingsNavigation.shared.request(.general)
             self?.showSettings()
         })
+
+        // Configurations enabled before 0.4.12 have no on-demand rule; add
+        // it so macOS relaunches the extension by itself if it ever dies.
+        Task { await proxyManager.ensureOnDemandIfEnabled() }
 
         // Re-render the menu-bar icon when the user switches themes OR
         // when macOS switches effective appearance (light ↔ dark). The
@@ -486,7 +494,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshStatus() {
         Task { @MainActor in
-            let raw = await proxyManager.statusRaw()
+            let snapshot = await proxyManager.snapshot()
+            let raw = snapshot.statusRaw
             self.proxyStatusRaw = raw
             self.extensionActivated = raw != 0
 
@@ -539,6 +548,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             healthMonitor.tunnelStatusChanged(connected: raw == 3)
+
+            // Tunnel watchdog — restart + notify if the tunnel went down
+            // although routing is enabled (e.g. the extension process died).
+            AppServices.shared.tunnelWatchdog.poll(
+                snapshot,
+                busy: ProxyActivity.shared.busy
+                    || popoverModel.isReloadingTunnel
+                    || pendingDisableAfterEnable
+            )
             mirrorHealthIntoPopover()
 
             renderStatusIcon()

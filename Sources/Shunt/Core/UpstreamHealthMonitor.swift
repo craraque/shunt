@@ -17,7 +17,8 @@ final class UpstreamHealthMonitor: ObservableObject {
     /// re-render without Combine plumbing.
     var onChange: (() -> Void)?
 
-    private let notifier = HealthNotifier()
+    /// Shared with `TunnelWatchdog`: one notification-center delegate per app.
+    let notifier = HealthNotifier()
     private let settingsStore: SettingsStore
     private let proxyManager: ProxyManager
     private var tracker = UpstreamHealthTracker(failureThreshold: 3)

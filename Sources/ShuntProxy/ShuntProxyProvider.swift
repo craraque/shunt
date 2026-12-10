@@ -17,12 +17,22 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
 
     private var bridges: [ObjectIdentifier: SOCKS5Bridge] = [:]
     private let bridgesLock = NSLock()
+    private var claimedTotal = 0   // guarded by bridgesLock
+
+    // Lifecycle and heartbeat lines are logged at `notice` so they are
+    // persisted: `info` lives only in memory, which left no trail at all when
+    // the extension died on 2026-12-10.
+    private let startedAt = Date()
+    private var heartbeat: DispatchSourceTimer?
+    private static let heartbeatInterval: TimeInterval = 300
 
     override func startProxy(
         options: [String: Any]? = nil,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        logger.notice("startProxy pid=\(getpid(), privacy: .public)")
         reloadSettingsFromProtocolConfiguration(reason: "startProxy")
+        startHeartbeat()
         registerApplyRulesObserver()
 
         let tunnelSettings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
@@ -50,7 +60,7 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
                 completionHandler(error)
                 return
             }
-            self?.logger.info("tunnel settings applied; listening for flows")
+            self?.logger.notice("tunnel settings applied; listening for flows")
             completionHandler(nil)
         }
     }
@@ -59,7 +69,10 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
-        logger.info("stopProxy reason=\(reason.rawValue, privacy: .public)")
+        let (active, claimed) = bridgeCounts()
+        logger.notice("stopProxy reason=\(reason.rawValue, privacy: .public) active=\(active, privacy: .public) claimed=\(claimed, privacy: .public) uptime=\(Int(Date().timeIntervalSince(self.startedAt)), privacy: .public)s — exiting process")
+        heartbeat?.cancel()
+        heartbeat = nil
         unregisterApplyRulesObserver()
         closeActiveBridges()
         completionHandler()
@@ -73,6 +86,24 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
         // the next start (enable/reload/live-apply restart). Without this,
         // the tunnel only works in the window after a cold SE spawn.
         exit(EXIT_SUCCESS)
+    }
+
+    private func bridgeCounts() -> (active: Int, claimed: Int) {
+        bridgesLock.lock()
+        defer { bridgesLock.unlock() }
+        return (bridges.count, claimedTotal)
+    }
+
+    private func startHeartbeat() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + Self.heartbeatInterval, repeating: Self.heartbeatInterval, leeway: .seconds(10))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let (active, claimed) = self.bridgeCounts()
+            self.logger.notice("heartbeat active=\(active, privacy: .public) claimed=\(claimed, privacy: .public) uptime=\(Int(Date().timeIntervalSince(self.startedAt)), privacy: .public)s")
+        }
+        timer.resume()
+        heartbeat = timer
     }
 
     private func closeActiveBridges() {
@@ -288,6 +319,7 @@ final class ShuntProxyProvider: NETransparentProxyProvider {
         }
         bridgesLock.lock()
         bridges[key] = bridge
+        claimedTotal += 1
         bridgesLock.unlock()
         bridge.start()
         return true

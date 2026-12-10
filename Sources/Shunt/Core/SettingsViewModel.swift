@@ -348,6 +348,7 @@ final class SettingsViewModel: ObservableObject {
         let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
         guard fd >= 0 else { return "socket() failed errno=\(errno)" }
         defer { Darwin.close(fd) }
+        SignalSafety.disableSIGPIPE(onSocket: fd)
 
         var tv = timeval(tv_sec: 3, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))

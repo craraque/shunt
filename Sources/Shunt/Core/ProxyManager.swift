@@ -19,11 +19,57 @@ final class ProxyManager {
 
     private let settingsStore = SettingsStore()
 
+    // MARK: - Operation tracking (read by the tunnel watchdog)
+
+    private let operationLock = NSLock()
+    private var _operationGeneration = 0
+    private var _operationBusyUntil = Date.distantPast
+
+    /// Bumped whenever Shunt itself starts changing the tunnel (enable,
+    /// reload, disable). Lets the watchdog tell those from a restart macOS
+    /// did on its own.
+    var operationGeneration: Int {
+        operationLock.lock(); defer { operationLock.unlock() }
+        return _operationGeneration
+    }
+
+    /// True while an enable / reload / disable is working on the tunnel.
+    /// Self-expiring so an early-return error path can never leave the
+    /// watchdog muted for good.
+    var tunnelOperationInFlight: Bool {
+        operationLock.lock(); defer { operationLock.unlock() }
+        return Date() < _operationBusyUntil
+    }
+
+    private func beginTunnelOperation() {
+        operationLock.lock()
+        _operationGeneration += 1
+        _operationBusyUntil = Date().addingTimeInterval(20)
+        operationLock.unlock()
+    }
+
+    private func endTunnelOperation() {
+        operationLock.lock()
+        _operationGeneration += 1
+        _operationBusyUntil = .distantPast
+        operationLock.unlock()
+    }
+
+    /// Ask macOS to keep the tunnel up by itself: with an always-connect
+    /// on-demand rule the system relaunches the extension if its process
+    /// dies, even when the Shunt app is not running. `disable()` turns this
+    /// off before stopping, otherwise the system would start it right back.
+    private static func applyOnDemand(to manager: NETransparentProxyManager) {
+        manager.onDemandRules = [NEOnDemandRuleConnect()]
+        manager.isOnDemandEnabled = true
+    }
+
     /// Public entry point. Runs the upstream launcher first (if any stages
     /// are configured); only proceeds to the NE tunnel setup if the launcher
     /// succeeds. An empty launcher is a no-op — behaviour identical to pre-3f
     /// builds.
     func enable() {
+        beginTunnelOperation()
         Task { @MainActor in
             ProxyActivity.shared.begin()
             defer { ProxyActivity.shared.end() }
@@ -70,10 +116,12 @@ final class ProxyManager {
     /// all prerequisites up (or immediately when there are no prerequisites).
     private func enableTunnel() {
         Log.info("ProxyManager.enableTunnel: loadAllFromPreferences (callback)")
+        beginTunnelOperation()
         NETransparentProxyManager.loadAllFromPreferences { managers, error in
             if let error {
                 let ns = error as NSError
                 Log.error("loadAll failed: domain=\(ns.domain) code=\(ns.code) desc=\(ns.localizedDescription)")
+                self.endTunnelOperation()
                 return
             }
             Log.info("loadAll returned \(managers?.count ?? 0) manager(s)")
@@ -92,12 +140,14 @@ final class ProxyManager {
             manager.protocolConfiguration = proto
             manager.localizedDescription = Self.displayName
             manager.isEnabled = true
+            Self.applyOnDemand(to: manager)
 
             Log.info("calling saveToPreferences (callback)")
             manager.saveToPreferences { error in
                 if let error {
                     let ns = error as NSError
                     Log.error("save failed: domain=\(ns.domain) code=\(ns.code) desc=\(ns.localizedDescription) info=\(ns.userInfo)")
+                    self.endTunnelOperation()
                     return
                 }
                 Log.info("save succeeded, calling loadFromPreferences")
@@ -105,6 +155,7 @@ final class ProxyManager {
                     if let error {
                         let ns = error as NSError
                         Log.error("reload failed: domain=\(ns.domain) code=\(ns.code) desc=\(ns.localizedDescription)")
+                        self.endTunnelOperation()
                         return
                     }
                     // startVPNTunnel on an already-running tunnel is a no-op,
@@ -118,10 +169,12 @@ final class ProxyManager {
                         manager.connection.stopVPNTunnel()
                         self.waitForDisconnected(manager) {
                             Self.startTunnel(manager)
+                            self.endTunnelOperation()
                         }
                     } else {
                         Log.info("reload succeeded, starting tunnel")
                         Self.startTunnel(manager)
+                        self.endTunnelOperation()
                     }
                 }
             }
@@ -138,24 +191,34 @@ final class ProxyManager {
         }
     }
 
-    /// Poll connection.status until it becomes .disconnected, up to ~5 s.
-    /// NE has no native completion callback for stop; polling is the standard
-    /// recipe (see TN3120 sample code).
+    /// Poll connection.status until the stopped tunnel can be started again,
+    /// up to ~5 s. NE has no native completion callback for stop; polling is
+    /// the standard recipe (see TN3120 sample code).
+    ///
+    /// With on-demand enabled macOS may bring the tunnel straight back after
+    /// our stop. Once the stop has been observed (`sawStop`), a tunnel that
+    /// is connecting/connected again is that fresh session — done, and the
+    /// caller's startVPNTunnel is then a harmless no-op.
     private func waitForDisconnected(
         _ manager: NETransparentProxyManager,
         attempts: Int = 0,
+        sawStop: Bool = false,
         completion: @escaping () -> Void
     ) {
         let status = manager.connection.status
-        if status == .disconnected || status == .invalid || attempts >= 50 {
-            if attempts >= 50 {
+        let restartedBySystem = sawStop && (status == .connecting || status == .connected)
+        if status == .disconnected || status == .invalid || restartedBySystem || attempts >= 50 {
+            if restartedBySystem {
+                Log.info("tunnel already restarting on demand (status=\(status.rawValue))")
+            } else if attempts >= 50 {
                 Log.error("timed out waiting for disconnected (status=\(status.rawValue)) — starting anyway")
             }
             completion()
             return
         }
+        let stopSeen = sawStop || status == .disconnecting
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.waitForDisconnected(manager, attempts: attempts + 1, completion: completion)
+            self?.waitForDisconnected(manager, attempts: attempts + 1, sawStop: stopSeen, completion: completion)
         }
     }
 
@@ -260,14 +323,17 @@ final class ProxyManager {
     /// is not enough (e.g. you need a fresh SOCKS bridge pool).
     func reloadTunnel(completion: @escaping (Result<Void, Swift.Error>) -> Void = { _ in }) {
         Log.info("ProxyManager.reloadTunnel")
+        beginTunnelOperation()
         NETransparentProxyManager.loadAllFromPreferences { managers, error in
             if let error {
                 Log.error("reloadTunnel loadAll failed: \(error.localizedDescription)")
+                self.endTunnelOperation()
                 completion(.failure(error))
                 return
             }
             guard let manager = managers?.first else {
                 Log.info("reloadTunnel: no manager configured")
+                self.endTunnelOperation()
                 completion(.failure(NSError(
                     domain: "Shunt.ProxyManager",
                     code: 1,
@@ -289,10 +355,12 @@ final class ProxyManager {
             }
             manager.protocolConfiguration = proto
             manager.isEnabled = true
+            Self.applyOnDemand(to: manager)
 
             manager.saveToPreferences { error in
                 if let error {
                     Log.error("reloadTunnel save failed: \(error.localizedDescription)")
+                    self.endTunnelOperation()
                     completion(.failure(error))
                     return
                 }
@@ -304,11 +372,13 @@ final class ProxyManager {
                         manager.connection.stopVPNTunnel()
                         self.waitForDisconnected(manager) {
                             Self.startTunnel(manager)
+                            self.endTunnelOperation()
                             completion(.success(()))
                         }
                     } else {
                         Log.info("reloadTunnel: tunnel not running — starting")
                         Self.startTunnel(manager)
+                        self.endTunnelOperation()
                         completion(.success(()))
                     }
                 }
@@ -317,8 +387,10 @@ final class ProxyManager {
     }
 
     func disable() async {
+        beginTunnelOperation()
         await MainActor.run { ProxyActivity.shared.begin() }
         defer {
+            endTunnelOperation()
             Task { @MainActor in
                 ProxyActivity.shared.reset()
                 ProxyActivity.shared.end()
@@ -331,9 +403,12 @@ final class ProxyManager {
                 await stopLauncherIfAny()
                 return
             }
-            manager.connection.stopVPNTunnel()
+            // Order matters: on-demand must be off (and saved) BEFORE the
+            // stop, or macOS starts the tunnel right back.
+            manager.isOnDemandEnabled = false
             manager.isEnabled = false
             try await manager.saveToPreferences()
+            manager.connection.stopVPNTunnel()
             Log.info("Proxy disabled")
         } catch {
             Log.error("ProxyManager.disable failed: \(error.localizedDescription)")
@@ -472,6 +547,89 @@ final class ProxyManager {
             return "enabled=\(manager.isEnabled) status=\(manager.connection.status.rawValue)"
         } catch {
             return "error=\(error.localizedDescription)"
+        }
+    }
+
+    /// What the status poll needs in one preferences read.
+    struct TunnelSnapshot {
+        /// NEVPNStatus raw value. 0 if there's no manager configured.
+        var statusRaw: Int = 0
+        /// The saved configuration is enabled — the user wants routing on.
+        var isEnabled: Bool = false
+        var connectedSince: Date?
+    }
+
+    func snapshot() async -> TunnelSnapshot {
+        do {
+            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            guard let manager = managers.first else { return TunnelSnapshot() }
+            return TunnelSnapshot(
+                statusRaw: manager.connection.status.rawValue,
+                isEnabled: manager.isEnabled,
+                connectedSince: manager.connection.connectedDate
+            )
+        } catch {
+            return TunnelSnapshot()
+        }
+    }
+
+    /// Watchdog recovery: the tunnel is down although the configuration says
+    /// it should be up (typically the extension process died). Logs why the
+    /// last session ended and starts the tunnel again. Leaves the upstream
+    /// launcher alone — only the NE session went away.
+    func recoverTunnel(attempt: Int) async {
+        do {
+            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            guard let manager = managers.first, manager.isEnabled else {
+                Log.info("recoverTunnel: nothing to recover (no enabled configuration)")
+                return
+            }
+            let reason = await Self.lastDisconnectReason(manager)
+            Log.error("recoverTunnel: attempt \(attempt) — tunnel is down but should be up (last disconnect: \(reason))")
+            if !manager.isOnDemandEnabled {
+                Self.applyOnDemand(to: manager)
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+            }
+            Self.startTunnel(manager)
+        } catch {
+            Log.error("recoverTunnel failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Why the previous session ended, for the log ("none" when macOS has
+    /// nothing recorded).
+    func lastDisconnectReason() async -> String {
+        guard let manager = try? await NETransparentProxyManager.loadAllFromPreferences().first else {
+            return "no configuration"
+        }
+        return await Self.lastDisconnectReason(manager)
+    }
+
+    private static func lastDisconnectReason(_ manager: NETransparentProxyManager) async -> String {
+        await withCheckedContinuation { continuation in
+            manager.connection.fetchLastDisconnectError { error in
+                guard let ns = error as NSError? else {
+                    continuation.resume(returning: "none")
+                    return
+                }
+                continuation.resume(returning: "\(ns.domain) \(ns.code) \(ns.localizedDescription)")
+            }
+        }
+    }
+
+    /// Installs that enabled routing before 0.4.12 have no on-demand rule.
+    /// Add it in place (a preferences save does not cycle a running tunnel)
+    /// so they get system-level relaunch without toggling routing.
+    func ensureOnDemandIfEnabled() async {
+        do {
+            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            guard let manager = managers.first, manager.isEnabled, !manager.isOnDemandEnabled else { return }
+            Self.applyOnDemand(to: manager)
+            try await manager.saveToPreferences()
+            Log.info("on-demand relaunch enabled on the existing configuration")
+        } catch {
+            Log.error("ensureOnDemandIfEnabled failed: \(error.localizedDescription)")
         }
     }
 

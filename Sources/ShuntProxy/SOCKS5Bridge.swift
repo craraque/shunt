@@ -20,6 +20,12 @@ final class SOCKS5Bridge {
     private var didFinish = false
     private let finishLock = NSLock()
 
+    /// Upper bound for connect + SOCKS negotiation. An upstream that accepts
+    /// the TCP connection but never answers (e.g. 3proxy out of descriptors)
+    /// would otherwise leave the flow open forever.
+    static let handshakeTimeout: TimeInterval = 20
+    private var handshakeDeadline: DispatchWorkItem?
+
     private var hasAuth: Bool {
         !username.isEmpty && !password.isEmpty
     }
@@ -61,8 +67,29 @@ final class SOCKS5Bridge {
                 self.closeAll()
                 return
             }
+            self.armHandshakeDeadline()
             self.connectSocks()
         }
+    }
+
+    private func armHandshakeDeadline() {
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.logger.error("socks handshake to \(self.socksHost, privacy: .public):\(self.socksPort, privacy: .public) for \(self.remoteHost, privacy: .public):\(self.remotePort, privacy: .public) timed out after \(Int(Self.handshakeTimeout), privacy: .public)s")
+            self.closeAll()
+        }
+        finishLock.lock()
+        handshakeDeadline = item
+        finishLock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.handshakeTimeout, execute: item)
+    }
+
+    private func cancelHandshakeDeadline() {
+        finishLock.lock()
+        let item = handshakeDeadline
+        handshakeDeadline = nil
+        finishLock.unlock()
+        item?.cancel()
     }
 
     private func connectSocks() {
@@ -222,8 +249,13 @@ final class SOCKS5Bridge {
             case 0x01: self.drainConnectReply(addrBytes: 4)
             case 0x04: self.drainConnectReply(addrBytes: 16)
             case 0x03:
-                self.socket.read(minimum: 1, maximum: 1) { [weak self] data, _ in
-                    guard let self, let len = data?.first else { self?.closeAll(); return }
+                self.socket.read(minimum: 1, maximum: 1) { [weak self] data, error in
+                    guard let self else { return }
+                    guard error == nil, let len = data?.first else {
+                        self.logger.error("CONNECT reply domain length read failed")
+                        self.closeAll()
+                        return
+                    }
                     self.drainConnectReply(addrBytes: Int(len))
                 }
             default:
@@ -235,8 +267,14 @@ final class SOCKS5Bridge {
 
     private func drainConnectReply(addrBytes: Int) {
         let remaining = addrBytes + 2
-        socket.read(minimum: remaining, maximum: remaining) { [weak self] _, _ in
+        socket.read(minimum: remaining, maximum: remaining) { [weak self] data, error in
             guard let self else { return }
+            guard error == nil, data?.count == remaining else {
+                self.logger.error("CONNECT reply truncated")
+                self.closeAll()
+                return
+            }
+            self.cancelHandshakeDeadline()
             self.logger.info("socks connected through to \(self.remoteHost, privacy: .public):\(self.remotePort, privacy: .public), pumping")
             self.pumpFlowToSocks()
             self.pumpSocksToFlow()
@@ -288,6 +326,7 @@ final class SOCKS5Bridge {
     }
 
     private func closeAll() {
+        cancelHandshakeDeadline()
         socket.close()
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
