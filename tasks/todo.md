@@ -495,4 +495,5 @@ stayed down 27 min ("Plugin failed"), nothing restarted it and nothing alerted.
 - [x] 8.4 SE logging: lifecycle at `notice` (persisted) + periodic heartbeat with bridge counts
 - [x] 8.5 Self-recovery: on-demand rule (macOS relaunches the SE), `TunnelWatchdogTracker` (ShuntCore, TDD) + app watchdog that restarts the tunnel and notifies on unexpected drops / silent restarts; last disconnect error logged
 - [x] 8.6 Bump 0.4.12, `swift build` + `swift test` green
-- [ ] 8.7 Install (cycles the SE — warn first), then verify on-demand relaunch by killing ShuntProxy once
+- [x] 8.7 Commit, push `private`, `SKIP_INSTALL=1 Scripts/release.sh` → v0.4.12 build 84 published (signed + notarized DMG). Not installed locally — user updates via "Check for updates".
+- [ ] 8.8 After user updates app + extension: verify on-demand relaunch by killing ShuntProxy once (warn first)
